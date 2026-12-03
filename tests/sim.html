@@ -8,7 +8,7 @@ Usage: <code>sim.html?target=../index.html&amp;n=50&amp;teams=practice,currents,
 <pre id="out">running...</pre>
 <script>
 const Q=new URLSearchParams(location.search);
-const TARGET=Q.get('target')||'../index.html',N=+(Q.get('n')||20),TEAMS_=(Q.get('teams')||'practice,currents,breakers,undertow').split(','),SEED=+(Q.get('seed')||1);
+const TARGET=Q.get('target')||'../index.html',N=+(Q.get('n')||20),TEAMS_=(Q.get('teams')||'practice,currents,breakers,undertow').split(','),SEED=+(Q.get('seed')||1),LVL=Math.max(1,Math.min(10,+(Q.get('lvl')||1)));
 const out=document.getElementById('out');
 function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
 function loadFrame(){return new Promise(res=>{const f=document.createElement('iframe');f.src=TARGET;f.onload=()=>res(f);document.body.appendChild(f);});}
@@ -19,12 +19,14 @@ async function run(){
   // start every run from a brand-new save: the game persists XP to localStorage, which would leak between runs
   try{localStorage.removeItem('sphereLeague.v1');}catch(e){}
   const f=await loadFrame();const W=f.contentWindow;
-  await new Promise(r=>setTimeout(r,300));
+  // wait for the game to finish loading (a fixed delay was flaky on slow loads)
+  for(let t=0;!W.__SL&&t<200;t++)await new Promise(r=>setTimeout(r,100));
+  if(!W.__SL)throw new Error('game did not load (no window.__SL after 20s)');
   const SL=W.__SL;SL.setSpeed(0);
   const pristine=JSON.stringify(SL.SAVE);
   W.localStorage.setItem=()=>{};// and never write back while simulating
   if(Object.keys(SL.SAVE.players||{}).length)throw new Error('save was not fresh - another tab may be running the game');
-  const res={target:TARGET,n:N,seed:SEED,teams:{}};const t0=performance.now();
+  const res={target:TARGET,n:N,seed:SEED,lvl:LVL,teams:{}};const t0=performance.now();
   for(const team of TEAMS_){
     const rows=[];
     for(let i=0;i<N;i++){
@@ -32,6 +34,13 @@ async function run(){
       const fresh=JSON.parse(pristine);for(const k of Object.keys(SL.SAVE))delete SL.SAVE[k];Object.assign(SL.SAVE,fresh);SL.SAVE.pace=1;
       W.Math.random=mulberry32(SEED*100003+i*7919+team.length);
       const G=SL.G;G.auto=true;SL.setupMatch(team);G.auto=true;
+      if(LVL>1){// put both sides at the same level: Riptide roster (save XP) and every rival club roster (record XP)
+        const xp=80*(LVL-1)*(LVL-1);
+        (SL.SAVE.team&&SL.SAVE.team.roster||[]).forEach(r=>{(SL.SAVE.players[r.name]||(SL.SAVE.players[r.name]={xp:0,uses:{}})).xp=xp;});
+        Object.values(SL.SAVE.clubs||{}).forEach(c=>c.roster.forEach(r=>{r.xp=xp;}));
+        SL.setupMatch(team);G.auto=true;
+      }
+      if(i===0)res.levels=Object.assign(res.levels||{},{[team]:G.players.map(p=>(p.side!=null?p.side:'')+p.level).join(' ')});
       const row=Object.fromEntries(KEYS.map(k=>[k,0]));let wasLoose=false,steps=0;
       const fxPrev=new Map();
       while(G.state!=='final'&&steps<40000){
@@ -55,7 +64,7 @@ async function run(){
   }
   res.seconds=+((performance.now()-t0)/1000).toFixed(1);
   window.RESULT=res;
-  let s=`target ${TARGET}  n=${N}  seed=${SEED}  ${res.seconds}s\n`;
+  let s=`target ${TARGET}  n=${N}  seed=${SEED}  lvl=${LVL}  ${res.seconds}s\n`;
   for(const t of TEAMS_){s+=`\n== ${t}\n`;for(const k of KEYS){const a=res.teams[t].agg[k];s+=`${k.padEnd(11)} ${String(a.mean).padStart(7)} ± ${a.ci}\n`;}}
   out.textContent=s;
 }

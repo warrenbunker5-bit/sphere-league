@@ -10,9 +10,10 @@ Usage: <code>sim.html?target=../index.html&amp;n=50&amp;teams=practice,currents,
 const Q=new URLSearchParams(location.search);
 const TARGET=Q.get('target')||'../index.html',N=+(Q.get('n')||20),TEAMS_=(Q.get('teams')||'practice,currents,breakers,undertow').split(','),SEED=+(Q.get('seed')||1),LVL=Math.max(1,Math.min(10,+(Q.get('lvl')||1)));
 const out=document.getElementById('out');
+function teamHash(t){let h=2166136261;for(const c of t)h=Math.imul(h^c.charCodeAt(0),16777619);return (h>>>0)%1000003;}
 function mulberry32(a){return function(){a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296;};}
 function loadFrame(){return new Promise(res=>{const f=document.createElement('iframe');f.src=TARGET;f.onload=()=>res(f);document.body.appendChild(f);});}
-const KEYS=['goalsH','goalsA','breaks','tackles','passes','intercepts','shots','saves','loose','status','enc','enc1','enc2','enc3','enc4p'];
+const KEYS=['timeout','mercy','goalsH','goalsA','breaks','tackles','passes','intercepts','shots','saves','loose','status','enc','enc1','enc2','enc3','enc4p'];
 function mean(a){return a.reduce((x,y)=>x+y,0)/a.length;}
 function ci(a){const m=mean(a),v=a.reduce((x,y)=>x+(y-m)**2,0)/Math.max(1,a.length-1);return 1.96*Math.sqrt(v/a.length);}
 async function run(){
@@ -26,20 +27,24 @@ async function run(){
   const pristine=JSON.stringify(SL.SAVE);
   W.localStorage.setItem=()=>{};// and never write back while simulating
   if(Object.keys(SL.SAVE.players||{}).length)throw new Error('save was not fresh - another tab may be running the game');
-  const res={target:TARGET,n:N,seed:SEED,lvl:LVL,teams:{}};const t0=performance.now();
+  const res={target:TARGET,n:N,seed:SEED,lvl:LVL,teams:{},timeouts:0};const t0=performance.now();
   for(const team of TEAMS_){
     const rows=[];
     for(let i=0;i<N;i++){
       // fresh save so XP/growth doesn't drift between matches
       const fresh=JSON.parse(pristine);for(const k of Object.keys(SL.SAVE))delete SL.SAVE[k];Object.assign(SL.SAVE,fresh);SL.SAVE.pace=1;
-      W.Math.random=mulberry32(SEED*100003+i*7919+team.length);
+      // prep run (creates the save's team and clubs) uses its own stream; the match itself is seeded right before the real setup
+      W.Math.random=mulberry32(SEED*100003+i*7919+teamHash(team)+1);
       const G=SL.G;G.auto=true;SL.setupMatch(team);G.auto=true;
       if(LVL>1){// put both sides at the same level: Riptide roster (save XP) and every rival club roster (record XP)
         const xp=80*(LVL-1)*(LVL-1);
         (SL.SAVE.team&&SL.SAVE.team.roster||[]).forEach(r=>{(SL.SAVE.players[r.name]||(SL.SAVE.players[r.name]={xp:0,uses:{}})).xp=xp;});
         Object.values(SL.SAVE.clubs||{}).forEach(c=>c.roster.forEach(r=>{r.xp=xp;}));
-        SL.setupMatch(team);G.auto=true;
       }
+      W.Math.random=mulberry32(SEED*100003+i*7919+teamHash(team));
+      SL.setupMatch(team);G.auto=true;
+      {const chk=G.players.filter(p=>team!=='practice'||p.team===0),bad=chk.filter(p=>p.level!==LVL);// practice keeps its fixed level
+       if(bad.length)throw new Error(`${team} match ${i}: expected level ${LVL}, got ${bad.map(p=>p.name+'='+p.level).join(', ')}`);}
       if(i===0)res.levels=Object.assign(res.levels||{},{[team]:G.players.map(p=>(p.side!=null?p.side:'')+p.level).join(' ')});
       const row=Object.fromEntries(KEYS.map(k=>[k,0]));let wasLoose=false,steps=0;
       const fxPrev=new Map();
@@ -53,6 +58,7 @@ async function run(){
         if(G.loose&&!wasLoose)row.loose++;wasLoose=!!G.loose;
         for(const p of G.players)for(const k of ['poison','sleep','weak','slow']){const key=p.name+k,v=p.fx[k]>0;if(v&&!fxPrev.get(key))row.status++;fxPrev.set(key,v);}
       }
+      row.timeout=G.state!=='final'?1:0;row.mercy=G.mercy?1:0;
       row.goalsH=G.score[0];row.goalsA=G.score[1];
       for(const p of G.players){const s=p.stats;row.breaks+=s.br||0;row.tackles+=s.tk||0;row.passes+=s.pa||0;row.intercepts+=s.ic||0;row.shots+=s.sh||0;row.saves+=s.sv||0;}
       rows.push(row);
